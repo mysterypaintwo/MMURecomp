@@ -7,7 +7,7 @@ Also records the title screen's "PRESS ENTER" (see title_prompt).
 
 The font is the game's own \\Resources\\Font.png: a 128x48 surface in
 Assets/misc.mmu (key 0x02113eab), ASCII 32-127 in a 16x6 grid of 8x8 glyphs.
-Used at build time by recomp/CMakeLists.txt, so nothing from the game is
+Used at build time by CMakeLists.txt, so nothing from the game is
 committed. On any failure the header says MMU_FONT_OK 0 and the port falls
 back to not drawing text with it.
 """
@@ -16,7 +16,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tools' / 'recomp'))
 
 FONT_KEY = 0x02113eab
 
@@ -37,8 +37,8 @@ def rgba(surf):
 
 
 # The title screen's "PRESS ENTER" is painted into Title-BG2.png (the blink
-# frame of Title-BG.png; Title-BG2Zero.png for Zero) in menus.mmu. The Switch
-# build replaces it with "PRESS +": this records where the text is (pixels
+# frame of Title-BG.png; Title-BG2Zero.png for Zero) in menus.mmu. The console
+# builds replace it with "PRESS +" or "PRESS OPTIONS": this records where the text is (pixels
 # that differ between the two frames), and the background without it.
 TITLE_KEYS = (0x92efadcb, 0x1fdc59c3)  # Title-BG, Title-BGZero
 
@@ -79,15 +79,18 @@ def title_prompt(game):
 
 
 # The controller mapping screen's hint, Menus/Main/ControlInfo.png (menus.mmu),
-# reads "PUSH [ESC] TO SKIP A FUNCTION" (ESC as a key cap). Switch 2 has no
-# Esc: the port skips with - and ZR together, so the Switch build shows two
-# key caps, [-] [ZR], instead, in the same 5-pixel lettering.
+# reads "PUSH [ESC] TO SKIP A FUNCTION" (ESC as a key cap). Consoles have no
+# Esc: the port skips with - and ZR (PlayStation: L1 and R1) together, so they
+# show two key caps instead, [-] [ZR] or [L1] [R1], in the same 5-pixel lettering.
 CONTROL_INFO_KEY = 0xb1eb98a0
 SKIP_GLYPHS = {
     '-': ['...', '...', '###', '...', '...'],
     'Z': ['####', '...#', '..#.', '.#..', '####'],
     'R': ['###.', '#..#', '###.', '#.#.', '#..#'],
+    'L': ['#..', '#..', '#..', '#..', '###'],
+    '1': ['.#', '##', '.#', '.#', '.#'],
 }
+SKIP_CAPS = (('-', 'ZR'), ('L1', 'R1'))  # Nintendo, PlayStation (src/native_text.cpp)
 
 
 def control_info(game):
@@ -103,13 +106,27 @@ def control_info(game):
     ink = px[4 * (1 * w + 0):4 * (1 * w + 0) + 4]  # the P's top-left pixel
     old = [''.join('#' if px[4 * (y * w + x):4 * (y * w + x) + 4] == ink else '.' for x in range(w))
            for y in range(h)]
-    # Two key caps from column 22, [-] [ZR] (pressed together), two columns
+    variants = [skip_caps(old, w, h, caps) for caps in SKIP_CAPS]
+    r, g, b, _ = ink
+    out = '#define MMU_SKIPINFO_OK 1\n#define MMU_SKIPINFO_W %d\n#define MMU_SKIPINFO_H %d\n' % (w, h)
+    out += '#define MMU_SKIPINFO_INK 0x%06xu\n' % ((r << 16) | (g << 8) | b)
+
+    def strings(rows):
+        return '{%s}' % ','.join('"%s"' % x for x in rows)
+    out += 'static const char* const kMmuSkipOld[%d] = %s;\n' % (h, strings(old))
+    out += 'static const char* const kMmuSkipNew[%d][%d] = {%s};\n' % (len(variants), h,
+                                                                     ','.join(map(strings, variants)))
+    return out
+
+
+def skip_caps(old, w, h, caps):
+    # Two key caps from column 22, like [-] [ZR] (pressed together), two columns
     # apart. Each is rounded on both sides like the original: an edge column
     # (rows 1-5), the letters cut out of the cap, an edge column, with the top
     # and bottom bars over the letters only. "PUSH" and "TO SKIP..." stay put.
     new = [list(old[y][:22]) + ['.'] * (w - 22) for y in range(h)]
     x = 22
-    for cap in ('-', 'ZR'):
+    for cap in caps:
         letters = ['' for _ in range(5)]
         for i, ch in enumerate(cap):
             for r in range(5):
@@ -129,13 +146,7 @@ def control_info(game):
         raise ValueError('ControlInfo.png layout changed')
     for y in range(h):  # the original [ESC] cap ends at column 39
         new[y][40:] = list(old[y][40:])
-    new = [''.join(r[:w]) for r in new]
-    r, g, b, _ = ink
-    out = '#define MMU_SKIPINFO_OK 1\n#define MMU_SKIPINFO_W %d\n#define MMU_SKIPINFO_H %d\n' % (w, h)
-    out += '#define MMU_SKIPINFO_INK 0x%06xu\n' % ((r << 16) | (g << 8) | b)
-    for name, rows in (('kMmuSkipOld', old), ('kMmuSkipNew', new)):
-        out += 'static const char* const %s[%d] = {%s};\n' % (name, h, ','.join('"%s"' % x for x in rows))
-    return out
+    return [''.join(r[:w]) for r in new]
 
 
 def main():

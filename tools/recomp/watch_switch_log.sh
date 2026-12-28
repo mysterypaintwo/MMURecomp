@@ -4,7 +4,7 @@
 #   tools/recomp/watch_switch_log.sh --ftp <ip:port> [log.txt|boot.txt]
 #                                                         afterwards, from an FTP server
 # Live mode connects to the log server built into mmu_recomp.nro (TCP 28280;
-# recomp/src/log.cpp). It first receives the last 64 KiB, then every new line,
+# src/log.cpp). It first receives the last 64 KiB, then every new line,
 # and reconnects when the game is restarted.
 set -u
 if [ "${1:-}" = "--ftp" ]; then

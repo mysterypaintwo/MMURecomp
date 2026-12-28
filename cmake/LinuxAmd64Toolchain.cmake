@@ -1,5 +1,5 @@
 # Cross-compile the desktop build for Linux x86_64 with Debian's
-# crossbuild-essential-amd64 (see tools/release/linux.Dockerfile).
+# crossbuild-essential-amd64 (see packaging/linux.Dockerfile).
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 set(CMAKE_C_COMPILER x86_64-linux-gnu-gcc)

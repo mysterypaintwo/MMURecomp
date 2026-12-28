@@ -7,7 +7,7 @@ state and compare EAX..EDI, ESP, the x87 stack top/ST0 and every byte of the
 scratch, stack and .data regions. Unicorn runs with FPCW=0x27F, the Windows
 default the CRT establishes (53-bit precision).
 
-  python3 tools/recomp/difftest.py MMU.exe build-macos/recomp_test/libmmurecomp.dylib \
+  python3 tools/recomp/difftest.py MMU.exe build/native/libmmu_recomp_testlib.dylib \
       [--funcs 0x5a7490,...] [--limit 400] [--trials 12] [--seed 1]
 """
 
@@ -124,7 +124,7 @@ def main():
     pe = img
     L = Lifter(img)
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    L.entries = {int(l.split()[0], 16) for l in open(os.path.join(root, 'docs', 'function_inventory.txt'))
+    L.entries = {int(l.split()[0], 16) for l in open(os.path.join(root, 'tools', 'recomp', 'function_inventory.txt'))
                  if l.startswith('0x')}
     for m in dlls:
         for kind, va in m.exports.values():

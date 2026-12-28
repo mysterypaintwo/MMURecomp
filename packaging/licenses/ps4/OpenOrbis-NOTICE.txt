@@ -1,0 +1,4 @@
+The PS4 program contains start-up code and libraries from the OpenOrbis PS4
+Toolchain v0.5.4, and the package its libc.prx and libSceFios2.prx.
+License: GNU General Public License v3.0 (the same text as
+mmu_recomp-LICENSE.txt). Source: https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain

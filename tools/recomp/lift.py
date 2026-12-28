@@ -13,7 +13,7 @@ relocations). Semantics are instruction-exact:
   rounding control is honoured for FIST/FISTP;
 * direct calls are C calls, jumps to other function entries are tail calls,
   `call/jmp` through registers or memory go through rt_call_indirect();
-* imports (IAT slots) call host shims `imp_<name>` (recomp/runtime).
+* imports (IAT slots) call host shims `imp_<name>` (src/).
 
 Usage:
   python3 tools/recomp/lift.py <MMU.exe> <out_dir> [--entries extra.txt]
@@ -502,6 +502,7 @@ class Lifter:
             nxt = va + insns[va].size
             if nxt in succ[va] and (k + 1 >= len(order) or order[k + 1] != nxt) and nxt in insns:
                 labels.add(nxt)
+        labels |= {t for va, (_, t) in JUMP_HOOKS.items() if va in insns}
         body = []
         if order[0] != entry:
             # Code below the entry address (shared tails reached by jumps) is
@@ -519,6 +520,11 @@ class Lifter:
                 code = ['RT_UNSUPPORTED(0x%xu, "%s %s");' % (va, i.mnemonic, i.op_str.replace('"', ''))]
             if va in HOOKS and self.pe.mod(va) is self.pe.modules[0]:
                 code = ['SYNC_OUT; %s(c); SYNC_IN;' % HOOKS[va]] + code
+            if va in JUMP_HOOKS and self.pe.mod(va) is self.pe.modules[0]:
+                name, target = JUMP_HOOKS[va]
+                if target not in insns:
+                    sys.exit('lift.py: jump hook at %#x: %#x is not in the same function' % (va, target))
+                code = ['SYNC_OUT; if (%s(c)) { SYNC_IN; goto L_%x; } SYNC_IN;' % (name, target)] + code
             if va in SKIP_HOOKS and va == entry:  # also DLL functions (relocated VAs)
                 name, n = SKIP_HOOKS[va]
                 code = ['SYNC_OUT; if (%s(c)) { SYNC_IN; RT_RET_CHECK(0x%xu); esp+=%du; SYNC_OUT; return; } SYNC_IN;'
@@ -1397,10 +1403,10 @@ INTERPOSED = {('sdl_mixer.dll', 'Mix_LoadMUS_RW'), ('sdl_mixer.dll', 'Mix_PlayMu
 DLL_ALIASES = {'msvcrt.dll': 'msvcr90.dll'}
 
 # Port changes to the game itself, kept minimal and listed here so they are easy
-# to audit (docs/recompilation.md "Port changes"). Code bytes are only used by
+# to audit (docs/TECHNICAL.md "Port changes"). Code bytes are only used by
 # the lifter, so a patch changes the generated C, not the data the runtime maps.
 #   PATCHES: MMU.exe VA -> (original bytes, new bytes)
-#   HOOKS:   MMU.exe VA -> C function `void name(Cpu* c)` (recomp/src/patches.cpp)
+#   HOOKS:   MMU.exe VA -> C function `void name(Cpu* c)` (src/patches.cpp)
 #            called with synced registers right before that instruction.
 PATCHES = {
     # Options menu, DISPLAY SIZE: allow value 6 (WIDE) after 1X-4X/FULL.
@@ -1412,14 +1418,27 @@ PATCHES = {
 SKIP_HOOKS = {
     0x61c510: ('rt_hook_buster_press', 8),     # weapon press-fire: always charged buster shots
     0x5a9040: ('rt_hook_fast_knockback_push', 0),  # HurtKnockback update: straight to Hurt
-    0x58414030: ('rt_hook_blit_pixel_alpha', 0),  # SDL.dll BlitNtoNPixelAlpha: native (performance)
+    # Performance (src/fast_draw.cpp): native versions with identical results.
+    0x4458b0: ('rt_hook_get_pixel', 0),           # read one collision pixel
+    0x445920: ('rt_hook_grid_add', 0x14),         # add a shape to the collision grid
+    0x58414030: ('rt_hook_blit_pixel_alpha', 0),  # SDL.dll BlitNtoNPixelAlpha
+    0x5803ae20: ('rt_hook_memmove', 0),           # msvcr90.dll memcpy
+    0x5803b310: ('rt_hook_memmove', 0),           # msvcr90.dll memmove
+    0x5803b680: ('rt_hook_memset', 0),            # msvcr90.dll memset
+}
+# JUMP_HOOKS: MMU.exe VA -> (C function `int name(Cpu* c)`, target VA in the same
+# function). A nonzero result continues at the target instead of this instruction.
+JUMP_HOOKS = {
+    0x44374c: ('rt_hook_draw_sprite', 0x443c70),  # sprite draw: skip to the animation step
 }
 HOOKS = {
     0x4fb244: 'rt_hook_display_label',  # label switch: 6 -> WIDE text in the FULL slot
     0x4fcf30: 'rt_hook_joymap',         # joystick mapping screen ran (- + ZR skip chord)
     0x4fc280: 'rt_hook_options_update', # OPTIONS update: no MAP KEYBOARD INPUTS on Switch
     0x4405c0: 'rt_hook_state_change',   # switch state by name (dev trace, input scripts)
-    # Port menu (recomp/src/port_menu.cpp): cheats and live data.
+    0x50e610: 'rt_hook_load_stage',     # create a level (dev: RECOMP_STAGE)
+    0x445c12: 'rt_hook_collision_scan', # skip pixels that cannot hit (performance)
+    # Port menu (src/port_menu.cpp): cheats and live data.
     0x5b02f0: 'rt_hook_player',         # MegaMan message handler: remember the player
     0x5b0130: 'rt_hook_damage',         # MegaMan apply damage: infinite health
     0x420eb0: 'rt_hook_set_energy',     # set weapon energy: infinite weapon energy
@@ -1438,7 +1457,7 @@ HOOKS = {
     0x4fd43f: 'rt_hook_menu_buttons',   # after MAP KEYBOARD INPUTS rebinds a key
 }
 # SDL exports that touch the OS (window, GL, input, timing, audio device,
-# threads) are host shims (recomp/src/imports_sdl.cpp); every other export,
+# threads) are host shims (src/imports_sdl.cpp); every other export,
 # including all surface/blit/RWops code, runs the original lifted SDL.dll.
 SDL_SHIMMED = {
     'SDL_Init', 'SDL_InitSubSystem', 'SDL_QuitSubSystem', 'SDL_Quit', 'SDL_WasInit',
@@ -1515,7 +1534,7 @@ def main():
             shims[slot] = (shim[0], shim[1], import_c_name(*shim))
 
     seeds = set()
-    for line in open(os.path.join(ROOT, 'docs', 'function_inventory.txt')):
+    for line in open(os.path.join(ROOT, 'tools', 'recomp', 'function_inventory.txt')):
         if line.startswith('0x'):
             seeds.add(int(line.split()[0], 16))
     if os.path.exists(args.entries):
@@ -1579,7 +1598,8 @@ def main():
         L.new_entries = set()
 
     emitted = set(re.findall(r'SYNC_OUT; (?:if \()?(rt_hook_\w+)\(c\)', '\n'.join(done.values())))
-    missing = sorted((set(HOOKS.values()) | set(n for n, _ in SKIP_HOOKS.values())) - emitted)
+    int_hooks = {n for n, _ in list(SKIP_HOOKS.values()) + list(JUMP_HOOKS.values())}
+    missing = sorted((set(HOOKS.values()) | int_hooks) - emitted)
     if missing:
         sys.exit('lift.py: hooks never emitted (address not an instruction?): %s' % ', '.join(missing))
     hooked = set(int(m, 16) for m in re.findall(r'/\*([0-9a-f]+): [^*]*\*/ SYNC_OUT; rt_hook_', '\n'.join(done.values())))
@@ -1597,7 +1617,7 @@ def main():
             h.write('void %s(Cpu* c);\n' % imp)
         for hook in sorted(set(HOOKS.values())):
             h.write('void %s(Cpu* c);\n' % hook)
-        for name, _ in sorted(set(SKIP_HOOKS.values())):
+        for name in sorted(int_hooks):
             h.write('int %s(Cpu* c);\n' % name)
     per = max(1, (len(funcs) + args.files - 1) // args.files)
     nfiles = 0

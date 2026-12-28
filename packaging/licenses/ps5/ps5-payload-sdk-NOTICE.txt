@@ -1,0 +1,4 @@
+The PS5 program contains start-up code and libraries from ps5-payload-sdk
+v0.50. License: GNU General Public License v3.0 or later (the same text as
+mmu_recomp-LICENSE.txt); FreeBSD's headers are under BSD licenses.
+Source: https://github.com/ps5-payload-dev/sdk

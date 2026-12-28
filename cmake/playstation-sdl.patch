@@ -1,0 +1,528 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1992a1e..3873b0b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1482,7 +1482,6 @@ elseif(PS5)
+     set(SOURCE_FILES ${SOURCE_FILES} ${PS5_AUDIO_SOURCES})
+     set(HAVE_SDL_AUDIO TRUE)
+     list(APPEND EXTRA_LIBS SceAudioOut)
+-    list(APPEND EXTRA_LIBS samplerate) # FIXME
+   endif()
+   if (SDL_VIDEO)
+     set(SDL_VIDEO_DRIVER_PS5 1)
+diff --git a/include/SDL_endian.h b/include/SDL_endian.h
+index 942248c..c660d82 100644
+--- a/include/SDL_endian.h
++++ b/include/SDL_endian.h
+@@ -62,7 +62,7 @@ _m_prefetch(void *__P)
+ #elif defined(__OpenBSD__) || defined(__DragonFly__)
+ #include <endian.h>
+ #define SDL_BYTEORDER  BYTE_ORDER
+-#elif defined(__FreeBSD__) || defined(__NetBSD__)
++#elif (defined(__FreeBSD__) && !defined(__ORBIS__)) || defined(__NetBSD__)
+ #include <sys/endian.h>
+ #define SDL_BYTEORDER  BYTE_ORDER
+ /* predefs from newer gcc and clang versions: */
+diff --git a/src/filesystem/ps5/SDL_sysfilesystem.c b/src/filesystem/ps5/SDL_sysfilesystem.c
+index 95be4ea..bc83ed5 100644
+--- a/src/filesystem/ps5/SDL_sysfilesystem.c
++++ b/src/filesystem/ps5/SDL_sysfilesystem.c
+@@ -43,6 +43,12 @@ int sceUserServiceInitialize(void*);
+ int sceUserServiceGetForegroundUser(uint32_t *user_id);
+ 
+ 
++#ifdef __ORBIS__
++char *SDL_GetBasePath(void)
++{
++    return SDL_strdup("/app0/");
++}
++#else
+ char *SDL_GetBasePath(void)
+ {
+     const char** argv = getargv();
+@@ -72,6 +78,7 @@ char *SDL_GetBasePath(void)
+ 
+     return strdup(dirname);
+ }
++#endif
+ 
+ 
+ char *SDL_GetPrefPath(const char *org, const char *app)
+diff --git a/src/joystick/ps5/SDL_ps5joystick.c b/src/joystick/ps5/SDL_ps5joystick.c
+index 4cf0a15..4ce0b93 100644
+--- a/src/joystick/ps5/SDL_ps5joystick.c
++++ b/src/joystick/ps5/SDL_ps5joystick.c
+@@ -358,12 +358,16 @@ static int PS5_JoystickOpen(SDL_Joystick *joystick, int device_index)
+         return SDL_SetError("scePadOpen: 0x%08x", ctx->handle);
+     }
+ 
++#ifndef __ORBIS__
+     err = scePadSetVibrationMode(ctx->handle, 2);
+     if(err) {
+         scePadClose(ctx->handle);
+         ctx->handle = -1;
+         return SDL_SetError("scePadSetVibration: 0x%08x", err);
+     }
++#else
++    (void)err;
++#endif
+ 
+     joystick->nbuttons = SDL_arraysize(btn_map);
+     joystick->naxes = 6;
+diff --git a/src/thread/pthread/SDL_sysmutex.c b/src/thread/pthread/SDL_sysmutex.c
+index ee356d9..0274062 100644
+--- a/src/thread/pthread/SDL_sysmutex.c
++++ b/src/thread/pthread/SDL_sysmutex.c
+@@ -42,7 +42,13 @@ struct SDL_mutex
+ SDL_mutex *SDL_CreateMutex(void)
+ {
+     SDL_mutex *mutex;
++#ifdef __ORBIS__
++    /* The PS4 kernel library stores a pointer here; the SDK's type is only 4 bytes. */
++    union { pthread_mutexattr_t value; void *pointer; } storage;
++#define attr storage.value
++#else
+     pthread_mutexattr_t attr;
++#endif
+ 
+     /* Allocate the structure */
+     mutex = (SDL_mutex *)SDL_calloc(1, sizeof(*mutex));
+diff --git a/src/video/ps5/SDL_ps5keyboard.c b/src/video/ps5/SDL_ps5keyboard.c
+index 06df123..354c0ea 100644
+--- a/src/video/ps5/SDL_ps5keyboard.c
++++ b/src/video/ps5/SDL_ps5keyboard.c
+@@ -31,6 +31,13 @@
+ 
+ #include "SDL_ps5keyboard.h"
+ 
++#ifdef __ORBIS__
++/* The system's wchar_t has 16 bits; the PS4 SDK's compiler target has 32. */
++typedef uint16_t ime_char_t;
++#else
++typedef wchar_t ime_char_t;
++#endif
++
+ typedef struct keyboard_state
+ {
+     uint64_t junk0[2];
+@@ -48,7 +55,7 @@ typedef enum SceImeDialogStatus
+     SCE_IME_DIALOG_STATUS_FINISHED
+ } SceImeDialogStatus;
+ 
+-typedef int (*SceImeTextFilter)(wchar_t*, uint32_t*, const wchar_t*, uint32_t);
++typedef int (*SceImeTextFilter)(ime_char_t*, uint32_t*, const ime_char_t*, uint32_t);
+ 
+ typedef struct SceImeDialogParam
+ {
+@@ -73,7 +80,7 @@ typedef struct SceImeDialogParam
+     SceImeTextFilter filter;
+     uint32_t option;
+     uint32_t maxTextLength;
+-    wchar_t *inputTextBuffer;
++    ime_char_t *inputTextBuffer;
+     float posx;
+     float posy;
+     enum {
+@@ -86,8 +93,8 @@ typedef struct SceImeDialogParam
+     SCE_IME_VALIGN_CENTER,
+     SCE_IME_VALIGN_BOTTOM
+     } valign;
+-    const wchar_t *placeholder;
+-    const wchar_t *title;
++    const ime_char_t *placeholder;
++    const ime_char_t *title;
+     int8_t reserved[16];
+ } SceImeDialogParam;
+ 
+@@ -121,14 +128,22 @@ static int g_keyboard_handle = -1;
+ static keyboard_state_t g_prev_keyboard_state = {0};
+ 
+ static SceImeDialogStatus g_ime_dialog_status = SCE_IME_DIALOG_STATUS_NONE;
+-static wchar_t g_ime_dialog_title[0x80] = {0};
+-static wchar_t g_ime_dialog_text[0x800] = {0};
++static ime_char_t g_ime_dialog_title[0x80] = {0};
++static ime_char_t g_ime_dialog_text[0x800] = {0};
+ 
+ static SceImeDialogParam g_ime_dialog_param =
+ {
+     .title = g_ime_dialog_title,
+     .inputTextBuffer = g_ime_dialog_text,
++#ifdef __ORBIS__
++    .posx = 960,
++    .posy = 540,
++    .halign = SCE_IME_HALIGN_CENTER,
++    .valign = SCE_IME_VALIGN_CENTER,
++    .maxTextLength = 255
++#else
+     .maxTextLength = sizeof(g_ime_dialog_text) / sizeof(g_ime_dialog_text[0])
++#endif
+ };
+ 
+ int PS5_Keyboard_Open(void)
+@@ -143,6 +158,10 @@ int PS5_Keyboard_Open(void)
+     }
+ 
+     g_ime_dialog_param.userId = user_id;
++#ifdef __ORBIS__
++    (void)junk;
++    return 0;
++#endif
+     g_keyboard_handle = sceKeyboardOpen(user_id, 0, 0, &junk);
+     if (g_keyboard_handle <= 0) {
+         return SDL_SetError("sceKeyboardOpen: 0x%08x", g_keyboard_handle);
+@@ -176,10 +195,12 @@ int PS5_Keyboard_Init(void)
+         return SDL_SetError("sceUserServiceInitialize: 0x%08x", err);
+     }
+ 
++#ifndef __ORBIS__
+     err = sceKeyboardInit();
+     if (err != 0) {
+         return SDL_SetError("sceKeyboardInit: 0x%08x", err);
+     }
++#endif
+ 
+     return 0;
+ }
+@@ -215,9 +236,21 @@ static int PS5_ImeDialog_PumpEvents(void)
+ 
+     switch (result.outcome) {
+     case SCE_IME_DIALOG_END_STATUS_OK:
++#ifdef __ORBIS__
++        {
++            char *utf8 = SDL_iconv_string("UTF-8", "UTF-16LE", (const char *)g_ime_dialog_text,
++                                          (SDL_arraysize(g_ime_dialog_text)) * sizeof(g_ime_dialog_text[0]));
++            if (utf8) {
++                SDL_strlcpy(text, utf8, sizeof(text));
++                SDL_free(utf8);
++                SDL_SendKeyboardText(text);
++            }
++        }
++#else
+         if (wcstombs(text, g_ime_dialog_text, sizeof(text)) >= 0) {
+             SDL_SendKeyboardText(text);
+         }
++#endif
+         SDL_SendKeyboardKeyAutoRelease(SDL_SCANCODE_RETURN);
+         break;
+ 
+diff --git a/src/video/ps5/SDL_ps5video.c b/src/video/ps5/SDL_ps5video.c
+index a62be0e..6f91765 100644
+--- a/src/video/ps5/SDL_ps5video.c
++++ b/src/video/ps5/SDL_ps5video.c
+@@ -26,10 +26,68 @@
+ #include <errno.h>
+ 
+ #include "SDL_ps5video.h"
++#include "../../events/SDL_keyboard_c.h"
+ #include "SDL_ps5keyboard.h"
+ #include "SDL_ps5remote.h"
+ #include "SDL_ps5osmesa.h"
+ 
++#ifdef __ORBIS__
++/* PS4: linear ARGB buffers, which need no conversion or tiling. */
++#define PS5_PIXELFORMAT SDL_PIXELFORMAT_ARGB8888
++
++static int PS4_RegisterBuffers(PS5_DeviceData *device_data, int w, int h)
++{
++    void *buffers[PS5_NUM_VBUFS];
++    PS4_VideoAttr attr;
++    int err;
++
++    SDL_zero(attr);
++    for (int i = 0; i < PS5_NUM_VBUFS; i++) {
++        buffers[i] = device_data->vbuf[i].data;
++        SDL_memset(buffers[i], 0, (size_t)w * h * 4);
++    }
++    sceVideoOutSetBufferAttribute(&attr, 0x80000000 /* A8R8G8B8 sRGB */, 1 /* linear */, 0, w, h, w);
++    err = sceVideoOutRegisterBuffers(device_data->handle, 0, buffers, PS5_NUM_VBUFS, &attr);
++    if (err < 0) {
++        return SDL_SetError("sceVideoOutRegisterBuffers: 0x%08x", err);
++    }
++    return 0;
++}
++
++/* One buffer is on screen, at most one waits for its turn and one is drawn to. */
++static int PS4_Present(PS5_DeviceData *device_data, SDL_Surface *surface)
++{
++    static uint32_t frame_id = 0;
++    const int idx = frame_id % PS5_NUM_VBUFS;
++    const int screen_w = device_data->surface->w, screen_h = device_data->surface->h;
++    const int w = SDL_min(surface->w, screen_w), h = SDL_min(surface->h, screen_h);
++    uint32_t *dst = (uint32_t *)device_data->vbuf[idx].data;
++    int err;
++
++    dst += ((screen_h - h) / 2) * screen_w + (screen_w - w) / 2;
++    for (int y = 0; y < h; y++) {
++        SDL_memcpy(dst + (size_t)y * screen_w, (uint8_t *)surface->pixels + (size_t)y * surface->pitch, (size_t)w * 4);
++    }
++
++    err = sceVideoOutSubmitFlip(device_data->handle, idx, 1 /* vsync */, frame_id);
++    if (err) {
++        return SDL_SetError("sceVideoOutSubmitFlip: 0x%08x", err);
++    }
++    frame_id++;
++    while (sceVideoOutIsFlipPending(device_data->handle) > 1) {
++        struct kevent evt;
++        unsigned int timeout = 100000; /* microseconds */
++        int count = 0;
++        if (sceKernelWaitEqueue(device_data->evt_queue, &evt, 1, &count, &timeout)) {
++            break;
++        }
++    }
++    return 0;
++}
++#else
++#define PS5_PIXELFORMAT SDL_PIXELFORMAT_ABGR8888
++#endif
++
+ static void PS5_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
+ {
+     SDL_Surface *surface;
+@@ -42,7 +100,7 @@ static int PS5_CreateWindowFramebuffer(_THIS, SDL_Window *window,
+                                        Uint32 *format, void **pixels,
+                                        int *pitch)
+ {
+-    const Uint32 surface_format = SDL_PIXELFORMAT_ABGR8888;
++    const Uint32 surface_format = PS5_PIXELFORMAT;
+     SDL_Surface *surface;
+     int w, h;
+ 
+@@ -64,6 +122,16 @@ static int PS5_CreateWindowFramebuffer(_THIS, SDL_Window *window,
+     return 0;
+ }
+ 
++#ifdef __ORBIS__
++static int PS5_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
++                                       const SDL_Rect *rects, int numrects)
++{
++    if (!window->surface) {
++        return SDL_SetError("Couldn't find surface for window");
++    }
++    return PS4_Present((PS5_DeviceData *)_this->driverdata, window->surface);
++}
++#else
+ static int PS5_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
+                                        const SDL_Rect *rects, int numrects)
+ {
+@@ -109,13 +177,14 @@ static int PS5_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
+ 
+     return 0;
+ }
++#endif
+ 
+ static void PS5_GetDisplayModes(_THIS, SDL_VideoDisplay * display)
+ {
+     SDL_DisplayMode mode;
+ 
+     SDL_zero(mode);
+-    mode.format = SDL_PIXELFORMAT_ABGR8888;
++    mode.format = PS5_PIXELFORMAT;
+     mode.w = 3840;
+     mode.h = 2160;
+     mode.refresh_rate = 60;
+@@ -124,6 +193,13 @@ static void PS5_GetDisplayModes(_THIS, SDL_VideoDisplay * display)
+     //SDL_AddDisplayMode(display, &mode);
+ }
+ 
++#ifdef __ORBIS__
++static int PS5_SetDisplayMode(_THIS, SDL_VideoDisplay * display,
++                              SDL_DisplayMode * mode)
++{
++    return 0; /* there is only one */
++}
++#else
+ static int PS5_SetDisplayMode(_THIS, SDL_VideoDisplay * display,
+                               SDL_DisplayMode * mode)
+ {
+@@ -184,43 +260,55 @@ static int PS5_SetDisplayMode(_THIS, SDL_VideoDisplay * display,
+ 
+     return 0;
+ }
++#endif
+ 
+ static int PS5_VideoInit(_THIS)
+ {
+     PS5_DeviceData *device_data = (PS5_DeviceData *)_this->driverdata;
+     SDL_VideoDisplay display;
+     SDL_DisplayMode mode;
++#ifndef __ORBIS__
+     PS5_VideoAttr vattr;
++#endif
+     void *vaddr = 0;
+ 
+     SDL_zero(mode);
+-    mode.format = SDL_PIXELFORMAT_ABGR8888;
++    mode.format = PS5_PIXELFORMAT;
+     mode.w = 1920;
+     mode.h = 1080;
+     mode.refresh_rate = 60;
+ 
+     memset(device_data->vbuf, 0, sizeof(device_data->vbuf));
++#ifndef __ORBIS__
+     memset(&vattr, 0, sizeof(vattr));
++#endif
+ 
+     sceSystemServiceHideSplashScreen();
+     device_data->handle = sceVideoOutOpen(0xff, 0, 0, NULL);
+     if (device_data->handle < 0) {
+         return SDL_SetError("sceVideoOutOpen: %s", strerror(errno));
+     }
++#ifdef __ORBIS__
++    device_data->memsize = PS5_NUM_VBUFS * 0x800000; /* 1920x1080x4 each, 2 MiB aligned */
++    if (sceKernelAllocateMainDirectMemory(device_data->memsize, 0x200000, 3,
++#else
+     device_data->memsize = 0x4000000;
+     if (sceKernelAllocateMainDirectMemory(device_data->memsize, 0x20000, 3,
++#endif
++
+                                           &device_data->paddr)) {
+         return SDL_SetError("sceKernelAllocateMainDirectMemory: %s",
+                             strerror(errno));
+     }
+ 
+     if (sceKernelMapDirectMemory(&vaddr, device_data->memsize, 0x33, 0,
+-                                 device_data->paddr, 0x20000)) {
++                                 device_data->paddr, PS5_NUM_VBUFS == 3 ? 0x200000 : 0x20000)) {
+         return SDL_SetError("sceKernelMapDirectMemory: %s", strerror(errno));
+     }
+ 
+-    device_data->vbuf[0].data = vaddr;
+-    device_data->vbuf[1].data = vaddr + (device_data->memsize / 2);
++    for (int i = 0; i < PS5_NUM_VBUFS; i++) {
++        device_data->vbuf[i].data = (uint8_t *)vaddr + i * (device_data->memsize / PS5_NUM_VBUFS);
++    }
+ 
+     if (sceKernelCreateEqueue(&device_data->evt_queue, "flip queue")) {
+         return SDL_SetError("sceKernelCreateEqueue: %s", strerror(errno));
+@@ -233,6 +321,11 @@ static int PS5_VideoInit(_THIS)
+         return SDL_SetError("sceVideoOutSetFlipRate: %s", strerror(errno));
+     }
+ 
++#ifdef __ORBIS__
++    if (PS4_RegisterBuffers(device_data, mode.w, mode.h)) {
++        return -1;
++    }
++#else
+     sceVideoOutSetBufferAttribute2(&vattr, 0x8000000022000000UL, 0,
+                                    mode.w, mode.h, 0, 0, 0);
+ 
+@@ -240,6 +333,7 @@ static int PS5_VideoInit(_THIS)
+                                     device_data->vbuf, 2, &vattr, 0, NULL)) {
+         return SDL_SetError("sceVideoOutRegisterBuffers2: %s", strerror(errno));
+     }
++#endif
+ 
+     device_data->surface = SDL_CreateRGBSurfaceWithFormat(0, mode.w, mode.h, 32,
+                                                           mode.format);
+@@ -251,10 +345,12 @@ static int PS5_VideoInit(_THIS)
+     display.desktop_mode = mode;
+     display.current_mode = mode;
+ 
++#ifndef __ORBIS__
+     device_data->tmap = PS5_Tilemap_Create(mode.w, mode.h);
+     if(!device_data->tmap) {
+         return SDL_OutOfMemory();
+     }
++#endif
+ 
+     SDL_AddVideoDisplay(&display, SDL_FALSE);
+ 
+@@ -285,6 +381,7 @@ static void PS5_VideoQuit(_THIS)
+ 
+ static int PS5_CreateWindow(_THIS, SDL_Window *window)
+ {
++    SDL_SetKeyboardFocus(window);
+     return 0;
+ }
+ 
+@@ -301,7 +398,9 @@ static void PS5_DestroyWindow(_THIS, SDL_Window *window)
+ static void PS5_PumpEvents(_THIS)
+ {
+     PS5_Keyboard_PumpEvents();
++#ifndef __ORBIS__
+     PS5_Remote_PumpEvents();
++#endif
+ }
+ 
+ static SDL_VideoDevice *PS5_CreateDevice(void)
+@@ -321,7 +420,9 @@ static SDL_VideoDevice *PS5_CreateDevice(void)
+         return NULL;
+     }
+ 
++#ifndef __ORBIS__
+     PS5_Remote_Init();
++#endif
+     PS5_Keyboard_Init();
+     PS5_Keyboard_Open();
+ 
+diff --git a/src/video/ps5/SDL_ps5video.h b/src/video/ps5/SDL_ps5video.h
+index bc0a5f0..618df2c 100644
+--- a/src/video/ps5/SDL_ps5video.h
++++ b/src/video/ps5/SDL_ps5video.h
+@@ -23,7 +23,23 @@
+ #ifndef SDL_ps5video_h_
+ #define SDL_ps5video_h_
+ 
++#ifdef __ORBIS__
++#include <stdint.h>
++/* The PS4 SDK has no sys/event.h. */
++struct kevent
++{
++    uintptr_t ident;
++    short filter;
++    unsigned short flags;
++    unsigned int fflags;
++    intptr_t data;
++    void *udata;
++};
++#define PS5_NUM_VBUFS 3
++#else
+ #include <sys/event.h>
++#define PS5_NUM_VBUFS 2
++#endif
+ 
+ #include "../SDL_sysvideo.h"
+ 
+@@ -41,7 +57,7 @@ typedef struct PS5_VideoAttr {
+ typedef struct PS5_DeviceData
+ {
+     int handle;
+-    PS5_VideoBuf vbuf[2];
++    PS5_VideoBuf vbuf[PS5_NUM_VBUFS];
+     struct kevent *evt_queue;
+     intptr_t paddr;
+     size_t memsize;
+@@ -56,7 +72,7 @@ int sceKernelMapDirectMemory(void**, size_t, int, int, intptr_t, size_t);
+ int sceKernelReleaseDirectMemory(intptr_t, size_t);
+ 
+ int sceKernelCreateEqueue(struct kevent **, const char *);
+-int sceKernelWaitEqueue(struct kevent*, struct kevent*, int, int*, uint*);
++int sceKernelWaitEqueue(struct kevent*, struct kevent*, int, int*, unsigned int*);
+ int sceKernelDeleteEqueue(struct kevent*);
+ 
+ int sceVideoOutOpen(int, int, int, const void*);
+@@ -72,6 +88,24 @@ void sceVideoOutSetBufferAttribute2(PS5_VideoAttr*, uint64_t, uint32_t, uint32_t
+ int sceVideoOutRegisterBuffers2(int, int, int, PS5_VideoBuf*, int, PS5_VideoAttr*,
+                                 int, void*);
+ 
++#ifdef __ORBIS__
++typedef struct PS4_VideoAttr
++{
++    int32_t format;
++    int32_t tiling;
++    int32_t aspect;
++    uint32_t width;
++    uint32_t height;
++    uint32_t pitch;
++    uint64_t reserved[2];
++} PS4_VideoAttr;
++
++void sceVideoOutSetBufferAttribute(PS4_VideoAttr*, uint32_t, uint32_t, uint32_t,
++                                   uint32_t, uint32_t, uint32_t);
++int sceVideoOutRegisterBuffers(int, int, void* const*, int, const PS4_VideoAttr*);
++int sceVideoOutIsFlipPending(int);
++#endif
++
+ #endif /* SDL_ps5video_h_ */
+ 
+ /* vi: set ts=4 sw=4 expandtab: */

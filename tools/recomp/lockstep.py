@@ -5,7 +5,7 @@
    interposed export (imports_debug.cpp) writes <dir>/snapshot.bin (guest
    memory, CPU, heap and TLS state right before the call) and
    <dir>/lifted_trace.bin (every recompiled function entry during the call).
-2. python3 tools/recomp/lockstep.py <dir> <build>/recomp/gen
+2. python3 tools/recomp/lockstep.py <dir> build/gen
    replays the same call on the original machine code under Unicorn from the
    snapshot, records the function entries it reaches, and prints the first
    divergence with context.
