@@ -187,7 +187,8 @@ Computers
 ------------
 
 Open or close it with L and X together (Switch), L1 and Triangle together
-(PlayStation) or F1 (computers).
+(PlayStation) or F1 (computers; with a controller also LB and Y, or the same
+buttons on a Nintendo or PlayStation controller).
 
     Settings ..... all game options, screen size (1X-4X, FULL, WIDE), screen
                    shaders and colour filters (with live tuning; Switch only)
@@ -201,8 +202,11 @@ Open or close it with L and X together (Switch), L1 and Triangle together
 On Switch: ZL / ZR change tabs (or tap a tab, or pick one with the D-pad and
 A); the D-pad moves around, left / right also between the tabs and the page;
 A selects, B goes back, and the touch screen works too. On PlayStation: L2 / R2
-change tabs, Cross selects, Circle goes back. On computers, use the mouse or a
-controller.
+change tabs, Cross selects, Circle goes back.
+
+On computers, use the mouse, the keyboard (arrows move, Enter selects, Q / E
+change tabs, Esc closes) or a controller (LT / RT change tabs, A selects, B goes
+back; the menu shows the names of your controller's buttons).
 
 Port settings are saved in mmu_port.ini (Switch: next to mmu_recomp.nro;
 PlayStation: next to the game folder; computers: in the game folder).

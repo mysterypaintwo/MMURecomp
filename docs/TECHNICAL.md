@@ -134,7 +134,8 @@ as a *virtual pad* whose button numbers match the game's factory defaults
 PS4 and PS5 use the same positions: Cross jump, Square fire, R2 slide, L1 / R1
 weapons, OPTIONS start, touch pad button select. Button names and symbols come
 from `src/pad_names.cpp`: Nintendo's on Switch, PlayStation's on PS4 and PS5; on
-computers the port menu follows the connected controller. Cross confirms and
+computers the port menu follows the connected controller (Xbox names for any
+other make). Cross confirms and
 Circle goes back, in the game's menus and in the port menu.
 
 The `<joystick-controls>` in the SD copy of `options.xopts` must hold the
@@ -168,8 +169,8 @@ Environment variables:
 | `RECOMP_FRAME_STATS=s` | every `s` seconds: CPU time per frame spent in the game (mean, 95th percentile, maximum) |
 | `RECOMP_BENCH_GFX=1` | time the lifted SDL_gfx calls the game uses (filledTrigonRGBA, boxRGBA, zoomSurface) |
 | `RECOMP_TRACE_STATES=1` | log every state change (`state: Select`), pad events and the A/B menu bindings |
-| `RECOMP_AUTOPRESS=6,9,22:H,25:S,27:pad:b` | input script: tap keys (SDL key names, `up`/`down`/`esc`, default Return) or pad buttons at those times (seconds); `right*90` holds a key for 90 frames |
-| `RECOMP_FAKE_PAD=1` | attach a virtual game controller for `pad:` presses (with `RECOMP_VIRTUAL_PAD=1`) |
+| `RECOMP_AUTOPRESS=6,9,22:H,25:S,27:pad:b` | input script: tap keys (SDL key names, `up`/`down`/`esc`, default Return) or pad buttons, or click the mouse (`click:150x260`, window points), at those times (seconds); `right*90` holds a key for 90 frames |
+| `RECOMP_FAKE_PAD=1` | attach a virtual game controller for `pad:` presses (with `RECOMP_VIRTUAL_PAD=1` for the game itself; `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` when the window has no focus) |
 | `RECOMP_PAD_TEXT=switch` or `playstation`, `RECOMP_NO_KEYBOARD_MENU=1` | preview the consoles' wording / options menu on desktop |
 | `SDL_RENDER_DRIVER=software` | draw as PS4 and PS5 do |
 
@@ -240,7 +241,7 @@ address), `SKIP_HOOKS` (a C function may replace a whole function) and
   (`*[0x6c55d8]`): 1X-4X integer scale (clamped to what fits, centred), FULL
   fits the height with square pixels, WIDE (new value 6: clamp patch at
   0x4fc444, label hook at 0x4fb244) fills the screen. Desktop windows follow
-  the option live.
+  the option live, at the largest size up to it that fits the desktop.
 * **Screen shaders** (`postfx.cpp`, `src/shaders`, MIT perfect-retroshaders,
   Switch / GLES2 only), the modes and colour filters of OpenHCL-Switch2
   (scanlines, CRT tube, pixel grid, DMG / GBC LCD, SMS TV; GB / SGB palettes),
@@ -261,7 +262,8 @@ address), `SKIP_HOOKS` (a C function may replace a whole function) and
   exactly the original results. Presenting reuses textures instead of
   making a new one per frame.
 * **Console wording**: the title's "PRESS ENTER" (painted into Title-BG2.png)
-  becomes "PRESS +" or "PRESS OPTIONS", the controller mapping screen's "PUSH
+  becomes "PRESS +" or "PRESS OPTIONS", the stage select's "PUSH [SELECT]"
+  (StageSelectText.png) becomes "PUSH [-]" or "PUSH [TOUCH PAD]", the controller mapping screen's "PUSH
   [ESC] TO SKIP A FUNCTION" (ControlInfo.png) shows [-] [ZR] or [L1] [R1] key caps, and its prompts read
   "BUTTON FOR ..." instead of "PUSH KEY FOR ...". The art is replaced in the
   uploaded frame only where it matches exactly; the patterns are made at build
@@ -299,7 +301,12 @@ tabs (or touch / D-pad + A on the tab list), D-pad left / right also crosses
 between the tab list and the page when nothing further is that way, A
 (right) selects and B (bottom) goes back (`ConfigNavSwapGamepadButtons`), the
 touch screen drives the pointer, and number fields open the Switch software
-keyboard once per activation. While it is open the game gets no input (held
+keyboard once per activation. On computers the mouse, the keyboard (arrows, Enter,
+Q / E tabs, Esc closes) and any controller work; ImGui runs in window points there
+(the renderer is scaled to HiDPI pixels), and its text size follows the window
+height (`apply_scale`). ImGui gets input only while the menu is open: it queues
+events until its next frame, so the game's input would otherwise replay in the
+menu. While it is open the game gets no input (held
 buttons are released on open). Quit Game asks for confirmation.
 
 * **Settings**: every game option (the options object *[0x6c55d8]: +0 display,

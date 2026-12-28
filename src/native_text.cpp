@@ -133,6 +133,49 @@ bool rt_patch_title_prompt(uint8_t* pixels, int pitch, int w, int h) {
     return false;
 }
 
+// Stage select (consoles): "PUSH [SELECT]" under "MENU" (StageSelectText.png,
+// blinking) becomes "PUSH [-]" or "PUSH [TOUCH PAD]". Found by its exact pixels
+// (white '#', black shadow 'o') and redrawn from the build-time pattern, which
+// may be wider than the original on either side.
+bool rt_patch_stage_select(uint8_t* pixels, int pitch, int w, int h) {
+#if MMU_STAGEMENU_OK
+    constexpr int W = MMU_STAGEMENU_W, H = MMU_STAGEMENU_H;
+    auto at = [&](int x, int y) { return (uint32_t*)(pixels + (size_t)y * (size_t)pitch) + x; };
+    auto matches = [&](int x0, int y0) {
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const char ink = kMmuStageMenuOld[y][x];
+                const uint32_t p = *at(x0 + x, y0 + y) & 0xffffffu;
+                // The game draws the shadow as 000101 (pure black is its transparent colour).
+                if (ink == '#' ? p != 0xffffffu : ink == 'o' && (p & 0xfefefeu)) return false;
+            }
+        return true;
+    };
+    static int cx = -1, cy = -1;
+    if (cx < 0 || cx + W > w || cy + H > h || !matches(cx, cy)) {
+        cx = cy = -1;
+        int first = 0;  // the leftmost white pixel of the top row: a cheap first test
+        while (kMmuStageMenuOld[0][first] != '#') ++first;
+        for (int y = 0; y + H <= h && cx < 0; ++y)
+            for (int x = 0; x + W <= w; ++x)
+                if ((*at(x + first, y) & 0xffffffu) == 0xffffffu && matches(x, y)) { cx = x; cy = y; break; }
+        if (cx < 0) return false;
+    }
+    const char* const* fresh = kMmuStageMenuNew[rt_pad_style() == PadStyle::PlayStation];
+    const uint32_t bg = *at(cx + MMU_STAGEMENU_BG_X, cy);  // between "PUSH" and the key cap
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            uint32_t* p = at(cx + x, cy + y);
+            if (fresh[y][x] != '.') *p = fresh[y][x] == '#' ? 0xffffffffu : 0xff000101u;
+            else if (kMmuStageMenuOld[y][x] != '.') *p = bg;
+        }
+    return true;
+#else
+    (void)pixels; (void)pitch; (void)w; (void)h;
+    return false;
+#endif
+}
+
 // Controller mapping screen (consoles): "PUSH [ESC] TO SKIP A FUNCTION"
 // (Menus/Main/ControlInfo.png) becomes "PUSH [-] [ZR] ..." or, on PlayStation,
 // "PUSH [L1] [R1] ..." (the port's skip chord). Found in the uploaded frame by its exact ink pattern (cached), then

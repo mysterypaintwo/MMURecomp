@@ -6,6 +6,7 @@
 // A on the tab list); D-pad left / right also moves between the tab list and
 // the page; A (Nintendo right) selects, B goes back. The touch screen works as a pointer, and number fields
 // open the console's on-screen keyboard once per activation.
+// Keyboard: arrows move, Enter selects, Q / E change tabs, Esc closes; or the mouse.
 // Tabs: Settings (every game option, screen shader + colour filter, live shader
 // tuning), Audio, Cheats, Save Editor; Quit Game (with a confirmation).
 // Game data addresses are in port.h; see docs/TECHNICAL.md "Port menu".
@@ -82,19 +83,15 @@ bool g_zl = false, g_zr = false;
 constexpr int kTabs = 4;
 const char* kTabNames[kTabs] = {"Settings", "Audio", "Cheats", "Save Editor"};
 
+bool g_pad_used = false;  // the last input came from a controller: show its buttons, not keys
+bool g_eat_joy = false;   // the next raw joystick press is the menu chord's X
+int g_cursor = -1;        // the game's mouse cursor setting while the menu is open
+
 int g_buttons_held = 0;  // a held button / tilted stick counts as input (shader panel)
 bool g_axis_held = false;
 float idle_seconds() {
     if (g_buttons_held > 0 || g_axis_held) return 0.0f;
     return std::chrono::duration<float>(Clock::now() - g_last_input).count();
-}
-
-// ImGui works in output pixels (HiDPI desktop windows: points x 2).
-float pixel_ratio() {
-    int ww = 0, ow = 0, oh = 0;
-    SDL_GetWindowSize(g_window, &ww, nullptr);
-    SDL_GetRendererOutputSize(g_renderer, &ow, &oh);
-    return ww > 0 ? (float)ow / (float)ww : 1.0f;
 }
 
 // ---- guest memory helpers
@@ -570,9 +567,11 @@ void draw_menu() {
     ImGui::SetNextWindowBgAlpha(0.96f);
     ImGui::Begin("Mega Man Unlimited##menu", nullptr, kFull);
 #else
-    // Desktop: a window over the game.
+    // Desktop: a window over the game, sized by its text.
+    const float unit = ImGui::GetFontSize();
     ImGui::SetNextWindowPos(ImVec2(vp->Size.x * 0.5f, vp->Size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(vp->Size.x * 0.88f, vp->Size.y * 0.9f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(std::min(vp->Size.x * 0.92f, unit * 46), std::min(vp->Size.y * 0.92f, unit * 34)),
+                             ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(0.94f);
     ImGui::Begin("Mega Man Unlimited##menu", nullptr,
                  ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
@@ -582,14 +581,17 @@ void draw_menu() {
     ImGui::TextUnformatted("MEGA MAN UNLIMITED");
     const PadNames& pad = rt_pad_names(rt_menu_pad_style());
     char hint[96];
-    std::snprintf(hint, sizeof hint, "%s/%s: tab   %s: select   %s: back   %s + %s: close", pad.l2, pad.r2,
-                  pad.confirm, pad.back, pad.l1, pad.north);
+    if (rt_pad_prompts() || (g_pad_used && rt_pad_connected()))
+        std::snprintf(hint, sizeof hint, "%s/%s: tab   %s: select   %s: back   %s + %s: close", pad.l2, pad.r2,
+                      pad.confirm, pad.back, pad.l1, pad.north);
+    else
+        std::snprintf(hint, sizeof hint, "Q/E: tab   Arrows, Enter: select   Esc: close");
     const float hint_x = ImGui::GetWindowContentRegionMax().x - pad_text_width(hint);
     if (hint_x > ImGui::CalcTextSize("MEGA MAN UNLIMITED").x + em * 2) ImGui::SameLine(hint_x);
     pad_text(hint, ImGuiCol_TextDisabled);
     ImGui::Separator();
 
-    ImGui::BeginChild("tabs", ImVec2(vp->Size.x * 0.22f, 0), ImGuiChildFlags_NavFlattened);
+    ImGui::BeginChild("tabs", ImVec2(ImGui::GetWindowSize().x * 0.22f, 0), ImGuiChildFlags_NavFlattened);
     g_tabs_window = ImGui::GetCurrentWindow();
     for (int k = 0; k < kTabs; ++k) {
         if (ImGui::Selectable(kTabNames[k], g_tab == k, 0, ImVec2(0, em * 2.4f))) g_tab = k;
@@ -683,15 +685,21 @@ void draw_shader_panel() {
     if (ImGui::Button("Reset")) { rt_postfx_param_reset(); rt_save_port_settings(); }
     ImGui::SameLine();
     char done[16];
-    std::snprintf(done, sizeof done, "Done (%s)", rt_pad_names(rt_menu_pad_style()).back);
+    std::snprintf(done, sizeof done, "Done (%s)", rt_pad_prompts() || (g_pad_used && rt_pad_connected())
+                                                      ? rt_pad_names(rt_menu_pad_style()).back : "Esc");
     if (pad_button("##done", done)) g_shader_edit = false;
     ImGui::PopItemWidth();
     ImGui::End();
 }
 
 void apply_scale() {
+#if defined(MMU_ANY_CONSOLE)
     // Big and readable on a TV and in handheld: 2x at 720p, 3x at 1080p.
     const float scale = std::max(1.0f, std::floor(ImGui::GetIO().DisplaySize.y / 360.0f * 2.0f) / 2.0f);
+#else
+    // Read from a desk: 1x in a 2X window, 1.25x in a 3X one, 2x at 1080p full screen.
+    const float scale = std::clamp(std::round(ImGui::GetIO().DisplaySize.y / 540.0f * 4.0f) / 4.0f, 1.0f, 3.0f);
+#endif
     static float applied = 0;
     if (scale == applied) return;
     applied = scale;
@@ -712,8 +720,38 @@ void set_open(bool open) {
     if (open == g_open) return;
     g_open = open;
     g_shader_edit = false;
-    if (open) rt_release_virtual_pad();  // the game must not keep stale held buttons
+    // Input is only given to ImGui while the menu is open; start from nothing held.
+    ImGuiIO& io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+    g_jump_dir = 0;
+    if (open) {
+        rt_release_input();  // the game must not keep stale held buttons
+        io.AddFocusEvent(true);
+    }
+#if !defined(MMU_ANY_CONSOLE)
+    if (open) {
+        g_cursor = SDL_ShowCursor(SDL_QUERY);
+        if (SDL_GetMouseFocus() == g_window) {
+            int x = 0, y = 0;
+            SDL_GetMouseState(&x, &y);
+            io.AddMousePosEvent((float)x, (float)y);
+        }
+    } else if (g_cursor >= 0) {
+        SDL_ShowCursor(g_cursor);
+        g_cursor = -1;
+    }
+#endif
 }
+
+#if !defined(MMU_ANY_CONSOLE)
+// SDL only reports the buttons of controllers that are open. The game opens
+// them as plain joysticks, so the menu's button chord needs this.
+void open_controller(int index) {
+    if (SDL_IsGameController(index)) SDL_GameControllerOpen(index);  // stays open until it is unplugged
+}
+#endif
 
 void step_tab(int d) { g_tab = (g_tab + d + kTabs) % kTabs; }
 
@@ -747,9 +785,14 @@ void rt_menu_init(SDL_Window* window, SDL_Renderer* renderer) {
     io.IniFilename = nullptr;
     ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer2_Init(renderer);
+#if !defined(MMU_ANY_CONSOLE)
+    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_AutoAll);
+    for (int i = 0; i < SDL_NumJoysticks(); ++i) open_controller(i);
+    g_pad_used = rt_pad_connected();
+#endif
     g_ready = true;
     if (const char* t = std::getenv("RECOMP_MENU")) {  // debug: open on a tab (9: shader panel)
-        g_open = true;
+        set_open(true);
         g_tab = std::atoi(t);
         if (g_tab == 9) { g_tab = 0; g_shader_edit = true; g_last_input = Clock::now() + std::chrono::seconds(10); }
     }
@@ -768,6 +811,18 @@ bool rt_menu_event(const SDL_Event& e) {
         SDL_IsScreenKeyboardShown(g_window))
         return true;
 #endif
+#if !defined(MMU_ANY_CONSOLE)
+    if (e.type == SDL_CONTROLLERDEVICEADDED) open_controller(e.cdevice.which);
+    if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+        if (SDL_GameController* pad = SDL_GameControllerFromInstanceID(e.cdevice.which)) SDL_GameControllerClose(pad);
+        g_buttons_held = 0;
+        g_axis_held = g_l_held = g_x_held = g_zl = g_zr = false;
+    }
+    if (e.type == SDL_CONTROLLERBUTTONDOWN) g_pad_used = true;
+    if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN) g_pad_used = false;
+    // The same press also arrives as a raw joystick event, right after this one.
+    if (e.type == SDL_JOYBUTTONDOWN && g_eat_joy) { g_eat_joy = false; return true; }
+#endif
     if (e.type == SDL_CONTROLLERBUTTONDOWN) ++g_buttons_held;
     if (e.type == SDL_CONTROLLERBUTTONUP && g_buttons_held > 0) {
         --g_buttons_held;
@@ -785,7 +840,11 @@ bool rt_menu_event(const SDL_Event& e) {
             if (down) {
                 g_x_held = true;
                 g_x_eaten = g_l_held || g_open;
-                if (g_l_held) { set_open(!g_open); return true; }
+                if (g_l_held) {
+                    set_open(!g_open);
+                    g_eat_joy = true;
+                    return true;
+                }
             } else {
                 g_x_held = false;
             }
@@ -796,7 +855,7 @@ bool rt_menu_event(const SDL_Event& e) {
         }
         if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
             g_l_held = down;
-            if (down && g_x_held) set_open(!g_open);
+            if (down && g_x_held) { set_open(!g_open); g_eat_joy = true; }
             if (g_open) return true;  // no tab change, no ImGui action
         }
         if (g_open && b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) return true;
@@ -828,18 +887,33 @@ bool rt_menu_event(const SDL_Event& e) {
         set_open(!g_open);
         return true;
     }
+    if (g_open && e.type == SDL_KEYDOWN && !ImGui::GetIO().WantTextInput) {
+        const SDL_Keycode key = e.key.keysym.sym;
+        // Esc first leaves a popup or a control (ImGui does that), then the menu.
+        if (key == SDLK_ESCAPE && !e.key.repeat && GImGui->ActiveId == 0 &&
+            !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+            if (g_shader_edit) g_shader_edit = false; else set_open(false);
+            return true;
+        }
+        if (!g_shader_edit && !e.key.repeat && (key == SDLK_q || key == SDLK_e)) {
+            step_tab(key == SDLK_q ? -1 : +1);
+            return true;
+        }
+        if (!g_shader_edit && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+            g_jump_dir = key == SDLK_LEFT ? -1 : +1;
+            g_jump_from = GImGui->NavId;
+            g_jump_wait = 2;
+        }
+    }
     if (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERUP || e.type == SDL_FINGERMOTION) {
         if (g_open) touch(e);
         return g_open;
     }
-    SDL_Event scaled = e;
-    const float r = pixel_ratio();
-    if (e.type == SDL_MOUSEMOTION) { scaled.motion.x = (int)(e.motion.x * r); scaled.motion.y = (int)(e.motion.y * r); }
-    if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {
-        scaled.button.x = (int)(e.button.x * r);
-        scaled.button.y = (int)(e.button.y * r);
-    }
-    ImGui_ImplSDL2_ProcessEvent(&scaled);
+    // While the menu is closed ImGui draws no frames, so it would queue every key
+    // and mouse move of the game and replay them, one per frame, once opened.
+    if (g_open || e.type == SDL_WINDOWEVENT || e.type == SDL_CONTROLLERDEVICEADDED ||
+        e.type == SDL_CONTROLLERDEVICEREMOVED)
+        ImGui_ImplSDL2_ProcessEvent(&e);
     if (!g_open) return false;
     switch (e.type) {
     case SDL_KEYDOWN: case SDL_KEYUP: case SDL_TEXTINPUT:
@@ -854,19 +928,24 @@ bool rt_menu_event(const SDL_Event& e) {
 
 void rt_menu_draw() {
     if (!g_ready || !g_open) return;
-    // Nintendo: A (right) selects, B (bottom) goes back. PlayStation: the reverse.
+    // Nintendo: A (right) selects, B (bottom) goes back. The others: the reverse.
     ImGui::GetIO().ConfigNavSwapGamepadButtons = rt_menu_pad_style() == PadStyle::Nintendo;
     ImGui_ImplSDLRenderer2_NewFrame();
     ImGui_ImplSDL2_NewFrame();
+#if defined(MMU_ANY_CONSOLE)
     int ow = 0, oh = 0;
     SDL_GetRendererOutputSize(g_renderer, &ow, &oh);
     ImGui::GetIO().DisplaySize = ImVec2((float)ow, (float)oh);
     ImGui::GetIO().DisplayFramebufferScale = ImVec2(1, 1);
+#endif  // computers: window points, like the mouse; the text is still drawn at full resolution
     apply_scale();
     ImGui::NewFrame();
     if (g_shader_edit) draw_shader_panel(); else draw_menu();
     ImGui::Render();
+    const ImVec2 pixels = ImGui::GetIO().DisplayFramebufferScale;  // per window point (HiDPI)
+    SDL_RenderSetScale(g_renderer, pixels.x, pixels.y);
     ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), g_renderer);
+    SDL_RenderSetScale(g_renderer, 1.0f, 1.0f);
 }
 
 // Lives / screws / tanks cheats keep the live slot's counts from dropping.

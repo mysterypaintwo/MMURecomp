@@ -31,23 +31,35 @@ bool rt_pad_prompts() {
 #endif
 }
 
+#if !defined(MMU_ANY_CONSOLE)
+static int first_controller() {
+    for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i)
+        if (SDL_IsGameController(i)) return i;
+    return -1;
+}
+#endif
+
+bool rt_pad_connected() {
+#if defined(MMU_ANY_CONSOLE)
+    return true;
+#else
+    return preview() || first_controller() >= 0;
+#endif
+}
+
 PadStyle rt_menu_pad_style() {
 #if !defined(MMU_ANY_CONSOLE)
     if (!preview()) {
-        static int seen = -1;
-        static PadStyle style = PadStyle::Nintendo;
-        const int count = SDL_NumJoysticks();
-        if (count != seen) {
-            seen = count;
-            style = PadStyle::Nintendo;
-            for (int i = 0; i < count; ++i) {
-                const SDL_GameControllerType type = SDL_GameControllerTypeForIndex(i);
-                if (type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 ||
-                    type == SDL_CONTROLLER_TYPE_PS5)
-                    style = PadStyle::PlayStation;
-            }
+        const int i = first_controller();
+        switch (i < 0 ? SDL_CONTROLLER_TYPE_UNKNOWN : SDL_GameControllerTypeForIndex(i)) {
+        case SDL_CONTROLLER_TYPE_PS3: case SDL_CONTROLLER_TYPE_PS4: case SDL_CONTROLLER_TYPE_PS5:
+            return PadStyle::PlayStation;
+        case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+        case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+            return PadStyle::Nintendo;
+        default:
+            return PadStyle::Xbox;
         }
-        return style;
     }
 #endif
     return rt_pad_style();
@@ -56,5 +68,6 @@ PadStyle rt_menu_pad_style() {
 const PadNames& rt_pad_names(PadStyle style) {
     static const PadNames nintendo = {"A", "B", "X", "L", "ZL", "ZR"};
     static const PadNames playstation = {PAD_CROSS, PAD_CIRCLE, PAD_TRIANGLE, "L1", "L2", "R2"};
-    return style == PadStyle::PlayStation ? playstation : nintendo;
+    static const PadNames xbox = {"A", "B", "Y", "LB", "LT", "RT"};
+    return style == PadStyle::PlayStation ? playstation : style == PadStyle::Xbox ? xbox : nintendo;
 }

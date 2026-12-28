@@ -46,7 +46,7 @@ constexpr int kWeaponCount = 13;
 // imports_sdl.cpp
 unsigned rt_frame_count();
 void rt_pump_audio();  // feed the mixer now (imports_sdl.cpp), e.g. while a blocking applet is open
-void rt_release_virtual_pad();  // queue releases for every virtual button/hat/axis
+void rt_release_input();  // the game sees every held key, button, hat and axis released
 SDL_Texture* rt_game_target();
 
 // native_text.cpp: the game's 8x8 sprite font
@@ -55,6 +55,7 @@ int rt_text_width(const char* s);
 void rt_text_draw(SDL_Renderer* r, const char* s, int x, int y, int scale, uint8_t alpha);
 bool rt_patch_title_prompt(uint8_t* pixels, int pitch, int w, int h);  // "PRESS ENTER" -> "PRESS +" / "PRESS OPTIONS"
 bool rt_patch_control_info(uint8_t* pixels, int pitch, int w, int h);  // "[ESC]" -> "[-] [ZR]" / "[L1] [R1]"
+bool rt_patch_stage_select(uint8_t* pixels, int pitch, int w, int h);  // "[SELECT]" -> "[-]" / "[TOUCH PAD]"
 
 // missing_game.cpp: explains where to get / put the game files; returns 1
 int rt_missing_game_screen(const char* dir, const char* what);

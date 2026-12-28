@@ -5,7 +5,7 @@
 // and the port menu (port_menu.cpp).
 #pragma once
 
-enum class PadStyle { Nintendo, PlayStation };
+enum class PadStyle { Nintendo, PlayStation, Xbox };  // Xbox: computers only
 
 #define PAD_CROSS "\x01"
 #define PAD_CIRCLE "\x02"
@@ -13,7 +13,7 @@ enum class PadStyle { Nintendo, PlayStation };
 #define PAD_TRIANGLE "\x04"
 
 struct PadNames {
-    const char* confirm;  // Nintendo: right button, PlayStation: bottom button
+    const char* confirm;  // Nintendo: right button, the others: bottom button
     const char* back;     // the other one of the two
     const char* north;    // top button
     const char* l1;
@@ -26,6 +26,8 @@ struct PadNames {
 PadStyle rt_pad_style();
 // True where the game's keyboard prompts are replaced by button names.
 bool rt_pad_prompts();
-// For the port's own menu: on computers this follows the connected controller.
+// For the port's own menu: on computers this follows the connected controller
+// (Xbox names for any controller that is not Nintendo's or PlayStation's).
 PadStyle rt_menu_pad_style();
+bool rt_pad_connected();  // consoles: always
 const PadNames& rt_pad_names(PadStyle style);

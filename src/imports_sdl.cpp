@@ -424,6 +424,18 @@ SDL_Rect frame_rect(int ow, int oh) {
     }
     return SDL_Rect{(ow - w) / 2, (oh - h) / 2, w, h};
 }
+#if !defined(MMU_ANY_CONSOLE)
+// Largest window scale up to v (1X-4X) that fits the desktop, title bar included.
+int fit_window_scale(int v) {
+    SDL_Rect area{};
+    const int display = g_window ? std::max(0, SDL_GetWindowDisplayIndex(g_window)) : 0;
+    if (SDL_GetDisplayUsableBounds(display, &area) != 0) return v;
+    int top = 0, left = 0, bottom = 0, right = 0;
+    if (!g_window || SDL_GetWindowBordersSize(g_window, &top, &left, &bottom, &right) != 0 || top <= 0) top = 32;
+    while (v > 1 && (kNativeW * v + left + right > area.w || kNativeH * v + top + bottom > area.h)) --v;
+    return v;
+}
+#endif
 void sync_window_to_option() {
 #if !defined(MMU_ANY_CONSOLE)
     // Desktop: follow DISPLAY SIZE changes live (Windows needs a restart).
@@ -435,7 +447,16 @@ void sync_window_to_option() {
         SDL_SetWindowFullscreen(g_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
     } else {
         SDL_SetWindowFullscreen(g_window, 0);
-        if (v >= 1 && v <= 4) SDL_SetWindowSize(g_window, kNativeW * v, kNativeH * v);
+        if (v >= 1 && v <= 4) {
+            const int n = fit_window_scale(v), display = std::max(0, SDL_GetWindowDisplayIndex(g_window));
+            int w = 0, h = 0;
+            SDL_GetWindowSize(g_window, &w, &h);
+            if (w != kNativeW * n || h != kNativeH * n) {
+                SDL_SetWindowSize(g_window, kNativeW * n, kNativeH * n);
+                SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED_DISPLAY(display),
+                                      SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+            }
+        }
     }
 #endif
 }
@@ -464,7 +485,8 @@ void draw_menu_hint() {
     const char* const key = "F1 / ";
 #endif
     char text[64];
-    snprintf(text, sizeof text, "%s%s AND %s FOR MENU", key, pad.l1, pad.north);
+    if (rt_pad_connected()) snprintf(text, sizeof text, "%s%s AND %s FOR MENU", key, pad.l1, pad.north);
+    else snprintf(text, sizeof text, "F1 FOR MENU");
     rt_text_draw(g_renderer, text, (kNativeW - rt_text_width(text)) / 2, kNativeH - 24, 1, kAlpha[step]);
 }
 
@@ -561,10 +583,8 @@ extern "C" void rt_load_progress(void) {
 
 unsigned rt_frame_count() { return g_frame; }
 SDL_Texture* rt_game_target() { return g_target; }
-void rt_release_virtual_pad() {
-    for (size_t j = 0; j < g_pads.size(); ++j) {
-        if (!g_pads[j]) continue;
-        for (uint8_t b = 0; b < 10; ++b) queue_button((uint8_t)j, b, false);
+void rt_release_input() {
+    const auto centre = [](size_t j) {
         std::array<uint8_t, 20> hat{};
         hat[0] = 9; hat[1] = (uint8_t)j;
         g_pending_events.push_back(hat);
@@ -573,10 +593,31 @@ void rt_release_virtual_pad() {
             a[0] = 7; a[1] = (uint8_t)j; a[2] = ax;
             g_pending_events.push_back(a);
         }
+    };
+    for (size_t j = 0; j < g_pads.size(); ++j) {
+        if (!g_pads[j]) continue;
+        for (uint8_t b = 0; b < 10; ++b) queue_button((uint8_t)j, b, false);
+        centre(j);
     }
     g_pad_hat = 0;
     g_pad_trig[0] = g_pad_trig[1] = 0;
     g_last_zone[0] = g_last_zone[1] = 0;
+    // Computers: plain joysticks and the keyboard.
+    for (size_t j = 0; j < g_joys.size(); ++j) {
+        if (!g_joys[j] || is_virtual((int)j)) continue;
+        for (int b = 0, n = std::min(SDL_JoystickNumButtons(g_joys[j]), 255); b < n; ++b)
+            if (SDL_JoystickGetButton(g_joys[j], b)) queue_button((uint8_t)j, (uint8_t)b, false);
+        centre(j);
+    }
+    for (int sym = 1; g_keystate && sym < kSdlkLast; ++sym) {
+        if (!rt_mem[g_keystate + (uint32_t)sym]) continue;
+        rt_mem[g_keystate + (uint32_t)sym] = 0;
+        std::array<uint8_t, 20> e{};
+        e[0] = 3;
+        memcpy(e.data() + 8, &sym, 4);
+        g_pending_events.push_back(e);
+    }
+    g_mod = 0;
 }
 void rt_save_port_settings() {
     if (FILE* f = fopen(port_ini_path().c_str(), "w")) {
@@ -628,6 +669,11 @@ SDLX(SDL_Init) {
     if (f & 0x10) flags |= SDL_INIT_AUDIO;
     if (f & 0x200) flags |= SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER;
     if (!g_keystate) g_keystate = rt_malloc(kSdlkLast);
+#if !defined(MMU_ANY_CONSOLE)
+    // Buttons by position on every controller, as on the consoles (SDL would
+    // otherwise go by the printed letters on Nintendo's).
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+#endif
     const int r = SDL_InitSubSystem(flags);
     // Development: RECOMP_FAKE_PAD attaches a virtual game controller that the
     // RECOMP_AUTOPRESS script presses ("pad:<SDL button name>").
@@ -679,8 +725,9 @@ SDLX(SDL_SetVideoMode) {
                                     SDL_WINDOW_SHOWN);
         fprintf(stderr, "recomp: window %dx%d (game asked %dx%d)\n", dm.w, dm.h, w, h);
 #else
+        const int scale = fit_window_scale(full ? 3 : std::clamp(w / kNativeW, 1, 4));
         g_window = SDL_CreateWindow("Mega Man Unlimited", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                    full ? kNativeW * 3 : w, full ? kNativeH * 3 : h,
+                                    kNativeW * scale, kNativeH * scale,
                                     SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
                                         (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 #endif
@@ -748,7 +795,7 @@ SDLX(SDL_GL_SwapBuffers) {
     // Development: RECOMP_AUTOPRESS=6,9,12:down,13:ret taps keys at those times
     // (seconds; key ret/up/down/left/right/esc, default ret), e.g. to skip the intro.
     if (static const char* auto_press = getenv("RECOMP_AUTOPRESS"); auto_press) {
-        struct Press { double at; SDL_Keycode key; int hold; };  // keycode, or -1 - pad button
+        struct Press { double at; SDL_Keycode key; int hold; int x = -1, y = -1; };  // keycode, or -1 - pad button; x, y: mouse click
         static std::vector<Press> presses;
         static size_t next = 0;
         struct Held { SDL_Keycode key; int release_at; };
@@ -758,10 +805,12 @@ SDLX(SDL_GL_SwapBuffers) {
                 const double at = atof(p);
                 SDL_Keycode k = SDLK_RETURN;
                 int hold = 20;  // frames; "right*300" holds longer
+                int mx = -1, my = -1;
                 while (*p && *p != ',' && *p != ':') ++p;
                 if (*p == ':') {
                     const std::string name(p + 1, strcspn(p + 1, ",*"));
                     if (name.rfind("pad:", 0) == 0) k = -1 - (SDL_Keycode)SDL_GameControllerGetButtonFromString(name.c_str() + 4);
+                    else if (sscanf(name.c_str(), "click:%dx%d", &mx, &my) == 2) hold = 5;
                     else if (name == "up") k = SDLK_UP;
                     else if (name == "down") k = SDLK_DOWN;
                     else if (name == "left") k = SDLK_LEFT;
@@ -772,7 +821,7 @@ SDLX(SDL_GL_SwapBuffers) {
                     if (*p == '*') hold = atoi(p + 1);
                     while (*p && *p != ',') ++p;
                 }
-                presses.push_back({at, k, hold});
+                presses.push_back({at, k, hold, mx, my});
                 if (*p) ++p;
             }
         }
@@ -783,6 +832,7 @@ SDLX(SDL_GL_SwapBuffers) {
             }
             SDL_Event e{};
             e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+            e.key.windowID = SDL_GetWindowID(g_window);
             e.key.keysym.sym = k;
             e.key.keysym.scancode = SDL_GetScancodeFromKey(k);
             e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
@@ -794,6 +844,25 @@ SDLX(SDL_GL_SwapBuffers) {
             held.erase(held.begin() + (ptrdiff_t)k);
         }
         for (const double t = rt_guest_seconds(); next < presses.size() && t >= presses[next].at; ++next) {
+            if (presses[next].x >= 0) {  // click:XxY, in window points
+                SDL_Event e{};
+                e.type = SDL_MOUSEMOTION;
+                e.motion.windowID = SDL_GetWindowID(g_window);
+                e.motion.x = presses[next].x;
+                e.motion.y = presses[next].y;
+                SDL_PushEvent(&e);
+                for (const bool down : {true, false}) {
+                    e = SDL_Event{};
+                    e.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+                    e.button.windowID = SDL_GetWindowID(g_window);
+                    e.button.button = SDL_BUTTON_LEFT;
+                    e.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+                    e.button.x = presses[next].x;
+                    e.button.y = presses[next].y;
+                    SDL_PushEvent(&e);
+                }
+                continue;
+            }
             send(presses[next].key, true);
             held.push_back({presses[next].key, (int)frames + presses[next].hold});
         }
@@ -1181,6 +1250,7 @@ GLX(glTexImage2D) { pump_audio_soon(); if (gl_trace("glTexImage2D")) fprintf(std
             // Button names for keyboard-only prompts (RECOMP_PAD_TEXT previews them on desktop).
             if (rt_pad_prompts()) {
                 rt_patch_title_prompt((uint8_t*)dst, pitch, w, h);
+                rt_patch_stage_select((uint8_t*)dst, pitch, w, h);
                 if (joymap_active()) rt_patch_control_info((uint8_t*)dst, pitch, w, h);
             }
             SDL_UnlockTexture(t.tex);
